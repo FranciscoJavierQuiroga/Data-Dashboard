@@ -29,7 +29,13 @@ def authenticate(db: DbSession, email: str, password: str) -> User:
 
 def token_response(user: User) -> Token:
     token = create_access_token(user.email, {"role": user.role})
-    return Token(access_token=token, role=user.role, email=user.email)
+    return Token(
+        access_token=token,
+        role=user.role,
+        email=user.email,
+        eps_id=user.eps_id,
+        eps_name=user.eps.name if user.eps else None,
+    )
 
 
 @router.post("/login", response_model=Token)

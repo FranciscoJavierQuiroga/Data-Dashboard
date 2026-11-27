@@ -2,12 +2,15 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ClipboardCheck,
   Database,
+  FileDown,
   FileSpreadsheet,
   History,
   LogOut,
   Plus,
   RefreshCw,
+  Send,
   Shield,
   Trash2,
   Upload,
@@ -19,6 +22,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
   ApiError,
+  approveImport,
   clearSession,
   commitImport,
   createEps,
@@ -29,6 +33,7 @@ import {
   deleteEps,
   deleteIndicator,
   deleteProgram,
+  downloadEpsTemplate,
   getCurrentUser,
   getSession,
   listAudit,
@@ -38,10 +43,12 @@ import {
   listPrograms,
   listUsers,
   login,
+  rejectImport,
   rollbackImport,
   saveSession,
   updateEps,
   updateProgram,
+  uploadEpsMonthly,
   uploadImport,
   type AuditLog,
   type Eps,
@@ -53,9 +60,11 @@ import {
   type User,
 } from '@/lib/api';
 
-type TabKey = 'imports' | 'catalogs' | 'users' | 'audit';
+type TabKey = 'eps-upload' | 'review' | 'imports' | 'catalogs' | 'users' | 'audit';
 
 const TABS: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
+  { key: 'eps-upload', label: 'Carga EPS', icon: <FileDown size={16} /> },
+  { key: 'review', label: 'Revisión', icon: <ClipboardCheck size={16} /> },
   { key: 'imports', label: 'Importaciones', icon: <FileSpreadsheet size={16} /> },
   { key: 'catalogs', label: 'Catálogos', icon: <Database size={16} /> },
   { key: 'users', label: 'Usuarios', icon: <Users size={16} /> },
@@ -392,6 +401,432 @@ function ImportsTab() {
   );
 }
 
+function qualityNumber(batch: ImportBatch, key: string): number | null {
+  const value = (batch.quality_report as Record<string, unknown> | undefined)?.[key] ??
+    (batch.summary as Record<string, unknown> | undefined)?.[key]
+  return typeof value === 'number' ? value : null
+}
+
+function BatchReport({ batch }: { batch: ImportBatch }) {
+  const score = qualityNumber(batch, 'quality_score')
+  const completeness = qualityNumber(batch, 'completeness_pct')
+  return (
+    <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm">
+      <div className="flex flex-wrap items-center gap-3">
+        <strong>{batch.original_name}</strong>
+        <span className="rounded bg-slate-200 px-2 py-0.5 text-xs">{batch.status}</span>
+        {batch.eps_name && <span>{batch.eps_name}</span>}
+        {batch.period_year && batch.period_month && (
+          <span>
+            {String(batch.period_month).padStart(2, '0')}/{batch.period_year}
+          </span>
+        )}
+        <span>{batch.row_count} filas</span>
+        {completeness !== null && <span>Completitud: {completeness}%</span>}
+        {score !== null && <span>Calidad: {score}/100</span>}
+        {batch.error_count > 0 && <span className="text-red-700">{batch.error_count} errores</span>}
+        {batch.warning_count > 0 && (
+          <span className="text-amber-700">{batch.warning_count} advertencias</span>
+        )}
+      </div>
+      {batch.errors.length > 0 && (
+        <ul className="mt-3 list-disc space-y-1 pl-5 text-red-700">
+          {batch.errors.slice(0, 12).map((error, index) => (
+            <li key={index}>
+              {String(error.message ?? JSON.stringify(error))}
+              {error.row ? ` (fila ${String(error.row)})` : ''}
+            </li>
+          ))}
+        </ul>
+      )}
+      {batch.warnings.length > 0 && (
+        <ul className="mt-3 list-disc space-y-1 pl-5 text-amber-700">
+          {batch.warnings.slice(0, 12).map((warning, index) => (
+            <li key={index}>{warning}</li>
+          ))}
+        </ul>
+      )}
+      {batch.review_notes && (
+        <p className="mt-3 text-slate-600">Observación de revisión: {batch.review_notes}</p>
+      )}
+    </div>
+  )
+}
+
+function EpsUploadTab({ session }: { session: Session }) {
+  const now = new Date()
+  const [epsList, setEpsList] = useState<Eps[]>([])
+  const [selectedEps, setSelectedEps] = useState(session.eps_id ? String(session.eps_id) : '')
+  const [year, setYear] = useState(now.getFullYear())
+  const [month, setMonth] = useState(now.getMonth() + 1)
+  const [file, setFile] = useState<File | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [batches, setBatches] = useState<ImportBatch[]>([])
+  const [result, setResult] = useState<ImportBatch | null>(null)
+  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+
+  const refresh = useCallback(async () => {
+    try {
+      const page = await listImports()
+      setBatches(page.items.filter(batch => batch.dataset_type === 'eps_monthly'))
+    } catch (cause) {
+      setMessage({ kind: 'error', text: errorText(cause) })
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  useEffect(() => {
+    if (session.role === 'eps_user') {
+      if (session.eps_id) setSelectedEps(String(session.eps_id))
+      return
+    }
+    listEps()
+      .then(rows => {
+        setEpsList(rows)
+        setSelectedEps(current => current || String(rows[0]?.id ?? ''))
+      })
+      .catch(cause => setMessage({ kind: 'error', text: errorText(cause) }))
+  }, [session.role, session.eps_id])
+
+  async function handleDownload() {
+    if (!selectedEps) {
+      setMessage({ kind: 'error', text: 'Seleccione la EPS para generar la plantilla.' })
+      return
+    }
+    setBusy(true)
+    setMessage(null)
+    try {
+      const blob = await downloadEpsTemplate(Number(selectedEps), year, month)
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `reporte_mensual_${year}_${String(month).padStart(2, '0')}.xlsx`
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      URL.revokeObjectURL(url)
+      setMessage({ kind: 'ok', text: 'Plantilla generada. Llénele VALOR_MES y súbala de nuevo.' })
+    } catch (cause) {
+      setMessage({ kind: 'error', text: errorText(cause) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleUpload(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!file) {
+      setMessage({ kind: 'error', text: 'Seleccione el archivo mensual diligenciado.' })
+      return
+    }
+    if (!selectedEps) {
+      setMessage({ kind: 'error', text: 'Seleccione la EPS.' })
+      return
+    }
+    setBusy(true)
+    setMessage(null)
+    setResult(null)
+    try {
+      const batch = await uploadEpsMonthly(file, Number(selectedEps))
+      setResult(batch)
+      if (batch.status === 'pending_review') {
+        setMessage({
+          kind: 'ok',
+          text: 'Carga recibida. Queda pendiente de revisión por un administrador o analista.',
+        })
+      } else {
+        setMessage({
+          kind: 'error',
+          text: 'La carga requiere correcciones antes de poder enviarse a revisión.',
+        })
+      }
+      await refresh()
+    } catch (cause) {
+      setMessage({ kind: 'error', text: errorText(cause) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <FileDown size={18} /> Reporte mensual de EPS
+          </CardTitle>
+          <CardDescription>
+            Descargue la plantilla del período, diligencie una fila por indicador y súbala.
+            Los datos solo se publican después de la aprobación.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          {session.role !== 'eps_user' && (
+            <div className="space-y-2">
+              <Label htmlFor="eps-upload-eps">EPS</Label>
+              <select
+                id="eps-upload-eps"
+                value={selectedEps}
+                onChange={event => setSelectedEps(event.target.value)}
+                className="h-9 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
+              >
+                <option value="">Seleccione una EPS</option>
+                {epsList.map(eps => (
+                  <option key={eps.id} value={eps.id}>
+                    {eps.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          {session.role === 'eps_user' && !session.eps_id && (
+            <Notice kind="error">El usuario no tiene una EPS asignada.</Notice>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-[140px_160px_1fr_auto]">
+            <div className="space-y-2">
+              <Label htmlFor="eps-period-year">Año</Label>
+              <Input
+                id="eps-period-year"
+                type="number"
+                min={1900}
+                max={2200}
+                value={year}
+                onChange={event => setYear(Number(event.target.value))}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="eps-period-month">Mes</Label>
+              <select
+                id="eps-period-month"
+                value={month}
+                onChange={event => setMonth(Number(event.target.value))}
+                className="h-9 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
+              >
+                {Array.from({ length: 12 }, (_, index) => index + 1).map(value => (
+                  <option key={value} value={value}>
+                    {new Date(2026, value - 1, 1).toLocaleString('es-CO', { month: 'long' })}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-end">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void handleDownload()}
+                disabled={busy || !selectedEps}
+              >
+                <FileDown size={16} /> Descargar plantilla
+              </Button>
+            </div>
+          </div>
+
+          <form className="space-y-4 border-t pt-4" onSubmit={handleUpload}>
+            <div className="space-y-2">
+              <Label htmlFor="eps-upload-file">Archivo mensual (.xlsx / .xlsm)</Label>
+              <Input
+                id="eps-upload-file"
+                type="file"
+                accept=".xlsx,.xlsm"
+                onChange={event => setFile(event.target.files?.[0] ?? null)}
+              />
+            </div>
+            {message && <Notice kind={message.kind}>{message.text}</Notice>}
+            <Button type="submit" disabled={busy || !file || !selectedEps}>
+              <Send size={16} /> {busy ? 'Validando…' : 'Enviar a revisión'}
+            </Button>
+          </form>
+          {result && <BatchReport batch={result} />}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <History size={18} /> Mis reportes mensuales
+          </CardTitle>
+          <CardDescription>Seguimiento de las cargas y su estado de revisión.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={busy}>
+            <RefreshCw size={14} /> Actualizar
+          </Button>
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[760px] text-left text-sm">
+              <thead className="border-b text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="py-2 pr-3">Archivo</th>
+                  <th className="py-2 pr-3">EPS</th>
+                  <th className="py-2 pr-3">Período</th>
+                  <th className="py-2 pr-3">Estado</th>
+                  <th className="py-2 pr-3">Calidad</th>
+                  <th className="py-2">Fecha</th>
+                </tr>
+              </thead>
+              <tbody>
+                {batches.map(batch => (
+                  <tr key={batch.id} className="border-b border-slate-100">
+                    <td className="max-w-[240px] truncate py-2 pr-3" title={batch.original_name}>
+                      {batch.original_name}
+                    </td>
+                    <td className="py-2 pr-3">{batch.eps_name ?? '—'}</td>
+                    <td className="py-2 pr-3">
+                      {batch.period_year && batch.period_month
+                        ? `${String(batch.period_month).padStart(2, '0')}/${batch.period_year}`
+                        : '—'}
+                    </td>
+                    <td className="py-2 pr-3">
+                      <span className="rounded bg-slate-100 px-2 py-0.5 text-xs">{batch.status}</span>
+                    </td>
+                    <td className="py-2 pr-3">{qualityNumber(batch, 'quality_score') ?? '—'}</td>
+                    <td className="py-2">{formatDate(batch.created_at)}</td>
+                  </tr>
+                ))}
+                {batches.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-6 text-center text-slate-500">
+                      Aún no hay reportes mensuales.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
+function ReviewTab() {
+  const [batches, setBatches] = useState<ImportBatch[]>([])
+  const [busyId, setBusyId] = useState<number | null>(null)
+  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+
+  const refresh = useCallback(async () => {
+    try {
+      const page = await listImports()
+      setBatches(page.items.filter(batch => batch.dataset_type === 'eps_monthly'))
+    } catch (cause) {
+      setMessage({ kind: 'error', text: errorText(cause) })
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  async function approve(batch: ImportBatch) {
+    setBusyId(batch.id)
+    setMessage(null)
+    try {
+      const result = await approveImport(batch.id)
+      setMessage({
+        kind: 'ok',
+        text: `Carga aprobada: ${result.inserted} insertados, ${result.updated} actualizados.`,
+      })
+      await refresh()
+      window.dispatchEvent(new Event('dashboard:refresh'))
+    } catch (cause) {
+      setMessage({ kind: 'error', text: errorText(cause) })
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  async function reject(batch: ImportBatch) {
+    const notes = window.prompt('Motivo del rechazo o correcciones solicitadas:', '')
+    if (notes === null) return
+    setBusyId(batch.id)
+    setMessage(null)
+    try {
+      await rejectImport(batch.id, notes)
+      setMessage({ kind: 'ok', text: 'Carga rechazada. La EPS debe corregir y volver a subir.' })
+      await refresh()
+    } catch (cause) {
+      setMessage({ kind: 'error', text: errorText(cause) })
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <ClipboardCheck size={18} /> Revisión de cargas EPS
+          </CardTitle>
+          <CardDescription>
+            Apruebe únicamente las cargas que cumplen el formato y la completitud esperada.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {message && <Notice kind={message.kind}>{message.text}</Notice>}
+          <Button className="mt-3" variant="outline" size="sm" onClick={() => void refresh()}>
+            <RefreshCw size={14} /> Actualizar
+          </Button>
+          <div className="mt-4 space-y-3">
+            {batches.map(batch => (
+              <div key={batch.id} className="rounded-lg border border-slate-200 p-4 text-sm">
+                <div className="flex flex-wrap items-center gap-3">
+                  <strong>{batch.original_name}</strong>
+                  <span className="rounded bg-slate-100 px-2 py-0.5 text-xs">{batch.status}</span>
+                  <span>{batch.eps_name ?? 'Sin EPS'}</span>
+                  {batch.period_year && batch.period_month && (
+                    <span>
+                      {String(batch.period_month).padStart(2, '0')}/{batch.period_year}
+                    </span>
+                  )}
+                  <span>{batch.row_count} filas</span>
+                  <span>Calidad: {qualityNumber(batch, 'quality_score') ?? '—'}/100</span>
+                  <span>Completitud: {qualityNumber(batch, 'completeness_pct') ?? '—'}%</span>
+                </div>
+                {batch.errors.length > 0 && (
+                  <p className="mt-2 text-red-700">
+                    {batch.error_count} errores de validación.
+                  </p>
+                )}
+                {batch.warnings.length > 0 && (
+                  <p className="mt-2 text-amber-700">
+                    {batch.warning_count} advertencias para revisar.
+                  </p>
+                )}
+                {(batch.status === 'pending_review' || batch.status === 'needs_changes') && (
+                  <div className="mt-3 flex gap-2">
+                    <Button
+                      size="sm"
+                      onClick={() => void approve(batch)}
+                      disabled={busyId === batch.id || batch.status !== 'pending_review'}
+                    >
+                      <CheckCircle2 size={14} /> Aprobar y publicar
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void reject(batch)}
+                      disabled={busyId === batch.id}
+                    >
+                      Rechazar
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ))}
+            {batches.length === 0 && (
+              <p className="py-6 text-center text-slate-500">No hay cargas mensuales.</p>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
 function CatalogsTab() {
   const [eps, setEps] = useState<Eps[]>([]);
   const [programs, setPrograms] = useState<Program[]>([]);
@@ -633,16 +1068,20 @@ function CatalogsTab() {
 
 function UsersTab() {
   const [users, setUsers] = useState<User[]>([]);
+  const [epsList, setEpsList] = useState<Eps[]>([]);
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<Role>('viewer');
+  const [epsId, setEpsId] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      setUsers(await listUsers());
+      const [userRows, epsRows] = await Promise.all([listUsers(), listEps()]);
+      setUsers(userRows);
+      setEpsList(epsRows);
     } catch (cause) {
       setMessage({ kind: 'error', text: errorText(cause) });
     }
@@ -674,7 +1113,10 @@ function UsersTab() {
           <CardTitle className="flex items-center gap-2">
             <Users size={18} /> Nuevo usuario
           </CardTitle>
-          <CardDescription>Roles: admin administra todo, editor importa y edita, viewer solo consulta.</CardDescription>
+          <CardDescription>
+            Roles: admin administra todo, editor revisa y aprueba cargas, viewer solo consulta,
+            y eps_user solo carga los reportes de su EPS.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <form
@@ -682,11 +1124,18 @@ function UsersTab() {
             onSubmit={event => {
               event.preventDefault();
               void run(async () => {
-                await createUser({ email, password, full_name: fullName, role });
+                await createUser({
+                  email,
+                  password,
+                  full_name: fullName,
+                  role,
+                  eps_id: role === 'eps_user' ? Number(epsId) : null,
+                });
                 setEmail('');
                 setFullName('');
                 setPassword('');
                 setRole('viewer');
+                setEpsId('');
               }, 'Usuario creado.');
             }}
           >
@@ -728,12 +1177,35 @@ function UsersTab() {
                 className="h-9 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
               >
                 <option value="viewer">Viewer</option>
-                <option value="editor">Editor</option>
+                <option value="editor">Editor / analista</option>
                 <option value="admin">Admin</option>
+                <option value="eps_user">Usuario EPS</option>
               </select>
             </div>
+            {role === 'eps_user' && (
+              <div className="space-y-2 md:col-span-2">
+                <Label htmlFor="user-eps">EPS asignada</Label>
+                <select
+                  id="user-eps"
+                  value={epsId}
+                  onChange={event => setEpsId(event.target.value)}
+                  className="h-9 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
+                  required
+                >
+                  <option value="">Seleccione una EPS</option>
+                  {epsList.map(eps => (
+                    <option key={eps.id} value={eps.id}>
+                      {eps.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="md:col-span-2">
-              <Button type="submit" disabled={busy || !email || !password}>
+              <Button
+                type="submit"
+                disabled={busy || !email || !password || (role === 'eps_user' && !epsId)}
+              >
                 <Plus size={16} /> Crear usuario
               </Button>
             </div>
@@ -753,6 +1225,7 @@ function UsersTab() {
                   <th className="py-2 pr-3">Correo</th>
                   <th className="py-2 pr-3">Nombre</th>
                   <th className="py-2 pr-3">Rol</th>
+                  <th className="py-2 pr-3">EPS</th>
                   <th className="py-2 pr-3">Estado</th>
                   <th className="py-2">Acciones</th>
                 </tr>
@@ -763,6 +1236,7 @@ function UsersTab() {
                     <td className="py-2 pr-3">{user.email}</td>
                     <td className="py-2 pr-3">{user.full_name || '—'}</td>
                     <td className="py-2 pr-3">{user.role}</td>
+                    <td className="py-2 pr-3">{user.eps_name ?? '—'}</td>
                     <td className="py-2 pr-3">{user.active ? 'Activo' : 'Inactivo'}</td>
                     <td className="py-2">
                       {user.active && (
@@ -871,11 +1345,15 @@ function AuditTab() {
 }
 
 function AdminWorkspace({ session, onLogout }: { session: Session; onLogout: () => void }) {
-  const [tab, setTab] = useState<TabKey>('imports');
+  const [tab, setTab] = useState<TabKey>(
+    session.role === 'eps_user' ? 'eps-upload' : 'imports',
+  );
   const availableTabs =
-    session.role === 'admin'
-      ? TABS
-      : TABS.filter(item => item.key === 'imports' || item.key === 'catalogs');
+    session.role === 'eps_user'
+      ? TABS.filter(item => item.key === 'eps-upload')
+      : session.role === 'admin'
+        ? TABS
+        : TABS.filter(item => item.key !== 'users' && item.key !== 'audit');
 
   return (
     <div className="space-y-6">
@@ -905,6 +1383,8 @@ function AdminWorkspace({ session, onLogout }: { session: Session; onLogout: () 
         ))}
       </div>
 
+      {tab === 'eps-upload' && <EpsUploadTab session={session} />}
+      {tab === 'review' && <ReviewTab />}
       {tab === 'imports' && <ImportsTab />}
       {tab === 'catalogs' && <CatalogsTab />}
       {tab === 'users' && <UsersTab />}
@@ -921,8 +1401,28 @@ export function AdminPanel() {
     if (!session) return;
     let active = true;
     getCurrentUser()
-      .then(() => {
-        if (active) setChecking(false);
+      .then(user => {
+        if (!active) return;
+        setSession(current => {
+          if (!current) return current;
+          if (
+            current.role === user.role &&
+            current.email === user.email &&
+            current.eps_id === user.eps_id
+          ) {
+            return current;
+          }
+          const next = {
+            ...current,
+            role: user.role,
+            email: user.email,
+            eps_id: user.eps_id,
+            eps_name: user.eps_name,
+          };
+          saveSession(next);
+          return next;
+        });
+        setChecking(false);
       })
       .catch(() => {
         clearSession();

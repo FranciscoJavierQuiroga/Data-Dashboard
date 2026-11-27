@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.db import models  # noqa: F401
 from app.db.base import Base
 from app.db.session import SessionLocal, engine
+from app.db.upgrade import ensure_schema
 from app.services.seed import ensure_admin, seed_from_json
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -21,6 +22,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
+    ensure_schema(engine)
     db = SessionLocal()
     try:
         if settings.seed_on_startup:

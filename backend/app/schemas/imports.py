@@ -34,6 +34,14 @@ class ImportRead(BaseModel):
     warnings: list[str]
     preview: list[dict[str, Any]]
     uploaded_by_id: int | None
+    eps_id: int | None = None
+    eps_name: str | None = None
+    period_year: int | None = None
+    period_month: int | None = None
+    reviewed_by_id: int | None = None
+    reviewed_at: datetime | None = None
+    review_notes: str | None = None
+    quality_report: dict[str, Any] = {}
     created_at: datetime
     committed_at: datetime | None
 
@@ -43,3 +51,7 @@ class ImportCommitResult(BaseModel):
     inserted: int
     updated: int
     skipped: int
+
+
+class RejectRequest(BaseModel):
+    notes: str = ""

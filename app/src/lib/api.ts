@@ -3,13 +3,15 @@ export const API_BASE = import.meta.env.VITE_API_URL ?? '/api/v1'
 const TOKEN_KEY = 'sogamoso-dashboard-token'
 const SESSION_KEY = 'sogamoso-dashboard-session'
 
-export type Role = 'admin' | 'editor' | 'viewer'
+export type Role = 'admin' | 'editor' | 'viewer' | 'eps_user'
 
 export interface Session {
   access_token: string
   token_type: string
   role: Role
   email: string
+  eps_id?: number | null
+  eps_name?: string | null
 }
 
 export interface Page<T> {
@@ -64,6 +66,14 @@ export interface ImportBatch {
   warnings: string[]
   preview: Array<Record<string, unknown>>
   uploaded_by_id: number | null
+  eps_id: number | null
+  eps_name: string | null
+  period_year: number | null
+  period_month: number | null
+  reviewed_by_id: number | null
+  reviewed_at: string | null
+  review_notes: string | null
+  quality_report: Record<string, unknown>
   created_at: string
   committed_at: string | null
 }
@@ -81,6 +91,8 @@ export interface User {
   full_name: string
   role: Role
   active: boolean
+  eps_id: number | null
+  eps_name: string | null
   created_at: string
   updated_at: string
 }
@@ -173,6 +185,18 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return payload as T
 }
 
+async function requestBlob(path: string): Promise<Blob> {
+  const headers = new Headers()
+  const token = getToken()
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const response = await fetch(`${API_BASE}${path}`, { headers })
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null)
+    throw new ApiError(response.status, errorMessageFromPayload(payload))
+  }
+  return response.blob()
+}
+
 export function login(email: string, password: string): Promise<Session> {
   return request<Session>('/auth/login-json', {
     method: 'POST',
@@ -254,6 +278,32 @@ export function listImports(): Promise<Page<ImportBatch>> {
   return request<Page<ImportBatch>>('/imports?page_size=100')
 }
 
+export function downloadEpsTemplate(
+  epsId: number,
+  year: number,
+  month: number,
+): Promise<Blob> {
+  return requestBlob(`/imports/eps/template?eps_id=${epsId}&year=${year}&month=${month}`)
+}
+
+export function uploadEpsMonthly(file: File, epsId?: number): Promise<ImportBatch> {
+  const body = new FormData()
+  body.append('file', file)
+  if (epsId) body.append('eps_id', String(epsId))
+  return request<ImportBatch>('/imports/eps-monthly', { method: 'POST', body })
+}
+
+export function approveImport(id: number): Promise<ImportCommitResult> {
+  return request<ImportCommitResult>(`/imports/${id}/approve`, { method: 'POST' })
+}
+
+export function rejectImport(id: number, notes: string): Promise<ImportBatch> {
+  return request<ImportBatch>(`/imports/${id}/reject`, {
+    method: 'POST',
+    body: JSON.stringify({ notes }),
+  })
+}
+
 export function uploadImport(
   file: File,
   datasetType: string,
@@ -283,13 +333,14 @@ export function createUser(data: {
   password: string
   full_name: string
   role: Role
+  eps_id?: number | null
 }): Promise<User> {
   return request<User>('/users', { method: 'POST', body: JSON.stringify(data) })
 }
 
 export function updateUser(
   id: number,
-  data: Partial<Pick<User, 'email' | 'full_name' | 'role' | 'active'>> & { password?: string },
+  data: Partial<Pick<User, 'email' | 'full_name' | 'role' | 'active' | 'eps_id'>> & { password?: string },
 ): Promise<User> {
   return request<User>(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(data) })
 }

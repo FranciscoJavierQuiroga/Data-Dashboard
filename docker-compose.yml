@@ -26,7 +26,7 @@ services:
       SEED_ON_STARTUP: "true"
       SEED_DATA_DIR: /code/seed
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@sogamoso.gov.co}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ChangeMe123!}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-123}
       ADMIN_NAME: Administrador
       UPLOAD_DIR: /code/uploads
     volumes:

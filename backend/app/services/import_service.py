@@ -66,9 +66,14 @@ def apply_dataset(
     program_cache: dict[str, Program] = {}
     indicator_cache: dict[tuple[int, str], Indicator] = {}
 
-    if parsed.dataset_type == "consolidado":
+    if parsed.dataset_type in {"consolidado", "eps_monthly"}:
+        fixed_eps = (
+            db.get(Eps, batch.eps_id)
+            if parsed.dataset_type == "eps_monthly" and batch.eps_id
+            else None
+        )
         for row in parsed.rows:
-            eps = get_or_create_eps(db, row["eps"], eps_cache)
+            eps = fixed_eps or get_or_create_eps(db, row["eps"], eps_cache)
             program = get_or_create_program(db, row["program"], program_cache)
             indicator = get_or_create_indicator(
                 db,
@@ -123,7 +128,8 @@ def apply_dataset(
                 indicator_kind(row["indicator"]),
                 indicator_cache,
             )
-            get_or_create_eps(db, row["eps"], eps_cache)
+            if fixed_eps is None:
+                get_or_create_eps(db, row["eps"], eps_cache)
             existing = db.scalar(
                 select(ConsolidadoRecord).where(
                     ConsolidadoRecord.program == row["program"],

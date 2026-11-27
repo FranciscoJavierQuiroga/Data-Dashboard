@@ -84,6 +84,39 @@ describe("AdminPanel", () => {
     await waitFor(() => expect(mocks.listImports).toHaveBeenCalled())
   })
 
+  it("muestra la carga mensual para un usuario EPS", async () => {
+    const user = userEvent.setup()
+    const epsSession: Session = {
+      ...SESSION,
+      role: "eps_user",
+      email: "eps@example.com",
+      eps_id: 7,
+      eps_name: "EPS Flujo",
+    }
+    mocks.login.mockResolvedValue(epsSession)
+    mocks.getCurrentUser.mockResolvedValue({
+      id: 2,
+      email: epsSession.email,
+      full_name: "Usuario EPS",
+      role: "eps_user",
+      active: true,
+      eps_id: 7,
+      eps_name: "EPS Flujo",
+      created_at: "",
+      updated_at: "",
+    })
+    render(<AdminPanel />)
+
+    await user.type(screen.getByLabelText("Correo"), epsSession.email)
+    await user.type(screen.getByLabelText("Contraseña"), "secret")
+    await user.click(screen.getByRole("button", { name: "Ingresar" }))
+
+    expect(await screen.findByText("Reporte mensual de EPS")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /Carga EPS/ })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Usuarios/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Importaciones/ })).not.toBeInTheDocument()
+  })
+
   it("muestra el error del backend cuando el login falla", async () => {
     const user = userEvent.setup()
     mocks.login.mockRejectedValue(new Error("Correo o contraseña incorrectos"))

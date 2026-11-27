@@ -7,6 +7,7 @@ import pandas as pd
 from app.services.importers.base import ParsedDataset
 from app.services.importers.comportamiento import parse_comportamiento
 from app.services.importers.consolidado import parse_consolidado
+from app.services.importers.eps_monthly import parse_eps_monthly
 from app.services.importers.factores import parse_factores
 from app.services.importers.historico import parse_historico
 from app.services.importers.normalization import fold, normalize_header
@@ -18,11 +19,14 @@ DATASET_TYPES = {
     "comportamiento",
     "poblacion",
     "factores_riesgo",
+    "eps_monthly",
 }
 
 
 def detect_dataset_type(path: Path, filename: str | None = None) -> str:
     name = fold(filename or path.name)
+    if "REPORTE MENSUAL" in name or "EPS MENSUAL" in name:
+        return "eps_monthly"
     if "CONSOLIDADO" in name:
         return "consolidado"
     if "CUMPLIMIENTO" in name or "TAMIZACION 5" in name:
@@ -68,4 +72,6 @@ def parse_dataset(
         return parse_poblacion(path)
     if resolved == "factores_riesgo":
         return parse_factores(path)
+    if resolved == "eps_monthly":
+        return parse_eps_monthly(path)
     raise ValueError(f"Tipo de dataset no soportado: {resolved}")

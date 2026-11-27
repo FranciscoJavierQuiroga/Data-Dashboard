@@ -38,6 +38,15 @@ class User(TimestampMixin, Base):
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="viewer")
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    eps_id: Mapped[int | None] = mapped_column(
+        ForeignKey("eps.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
+    eps: Mapped[Eps | None] = relationship(back_populates="users")
+
+    @property
+    def eps_name(self) -> str | None:
+        return self.eps.name if self.eps else None
 
 
 class Eps(TimestampMixin, Base):
@@ -49,6 +58,7 @@ class Eps(TimestampMixin, Base):
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
     monthly_records: Mapped[list[MonthlyRecord]] = relationship(back_populates="eps")
+    users: Mapped[list[User]] = relationship(back_populates="eps")
 
 
 class Program(TimestampMixin, Base):
@@ -100,10 +110,29 @@ class ImportBatch(Base):
     uploaded_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    eps_id: Mapped[int | None] = mapped_column(
+        ForeignKey("eps.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    period_year: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    period_month: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    reviewed_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    quality_report: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     committed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    eps: Mapped[Eps | None] = relationship()
+    uploaded_by: Mapped[User | None] = relationship(foreign_keys=[uploaded_by_id])
+    reviewed_by: Mapped[User | None] = relationship(foreign_keys=[reviewed_by_id])
+
+    @property
+    def eps_name(self) -> str | None:
+        return self.eps.name if self.eps else None
 
 
 class MonthlyRecord(TimestampMixin, Base):
